@@ -219,8 +219,11 @@ module.exports = async function handler(req, res) {
   const clientIp = getClientIp(req);
 
   // Lightweight status check: lets the page show the banned screen on load.
+  // `store` is a non-sensitive hint about which blocklist backend is active.
   if (req.method === "GET") {
-    return res.status(200).json({ banned: await isIpBanned(clientIp) });
+    const config = banStoreConfig();
+    const store = !config ? "none" : config.type === "tcp" ? "redis" : "rest";
+    return res.status(200).json({ banned: await isIpBanned(clientIp), store });
   }
 
   if (req.method !== "POST") {
