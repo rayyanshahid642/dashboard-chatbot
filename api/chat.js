@@ -101,7 +101,7 @@ function isBanReply(data) {
    Two backends are supported, picked automatically from env vars:
 
    1. Standard Redis (Redis Cloud / any `redis://` or `rediss://` URL):
-        REDIS_URL            (falls back to KV_URL)
+        REDIS_URL  (also KV_URL or any *_REDIS_URL, e.g. IP_REDIS_URL)
    2. Upstash Redis REST / Vercel KV:
         UPSTASH_REDIS_REST_URL + UPSTASH_REDIS_REST_TOKEN
         (or KV_REST_API_URL + KV_REST_API_TOKEN)
@@ -115,8 +115,18 @@ function banStoreConfig() {
     return { type: "rest", url: restUrl.replace(/\/+$/, ""), token: restToken };
   }
 
-  const redisUrl = process.env.REDIS_URL || process.env.KV_URL;
-  if (redisUrl) return { type: "tcp", url: redisUrl };
+  // Standard Redis connection URLs. Marketplace integrations often prefix the
+  // variable with the database name (e.g. IP_REDIS_URL), so accept any
+  // *_REDIS_URL variable as well as the conventional REDIS_URL / KV_URL names.
+  const candidates = [process.env.REDIS_URL, process.env.KV_URL];
+  for (const [key, value] of Object.entries(process.env)) {
+    if (/(?:^|_)REDIS_URL$/i.test(key)) candidates.push(value);
+  }
+  for (const value of candidates) {
+    if (typeof value === "string" && /^rediss?:\/\//i.test(value.trim())) {
+      return { type: "tcp", url: value.trim() };
+    }
+  }
 
   return null;
 }

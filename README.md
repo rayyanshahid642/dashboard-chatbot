@@ -49,7 +49,7 @@ banned screen is browser-local only (clearing site data bypasses it).
 | Name          | Required | Description                                              |
 | ------------- | -------- | -------------------------------------------------------- |
 | `WEBHOOK_URL` | yes      | n8n **production** webhook URL (workflow must be active) |
-| `REDIS_URL` (or `KV_URL`) | no | Standard Redis connection string (`redis://…` / `rediss://…`, e.g. the **Redis** Redis Cloud integration on Vercel Marketplace) — enables persistent IP bans |
+| `REDIS_URL` (also `KV_URL` or any `*_REDIS_URL`, e.g. `IP_REDIS_URL`) | no | Standard Redis connection string (`redis://…` / `rediss://…`, e.g. the **Redis** Redis Cloud integration on Vercel Marketplace) — enables persistent IP bans |
 | `UPSTASH_REDIS_REST_URL` / `UPSTASH_REDIS_REST_TOKEN` (or `KV_REST_API_URL` / `KV_REST_API_TOKEN`) | no | Upstash Redis REST / Vercel KV credentials — alternative store for persistent IP bans |
 
 If both a REST store and `REDIS_URL` are present, the REST store is used. Only
