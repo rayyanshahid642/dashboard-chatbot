@@ -26,11 +26,29 @@ browser ──POST /api/chat──▶ Vercel function (api/chat.js) ──POST�
 - The frontend handles JSON (`reply`/`message`/`text`/… or raw JSON), plain-text
   replies, and errors (404, 5xx, network).
 
+## Ban handling
+
+When the agent decides the rules were broken (rude, time wasting, …) it replies
+with the exact keyword `Ban`:
+
+1. `api/chat.js` recognises that reply and **never relays it** to the browser.
+2. If an IP blocklist store is configured (see below), the caller's IP is saved
+   (`ban:<ip>`) and every later request from that IP gets
+   `403 { "banned": true }` without calling n8n at all.
+3. The frontend shows a simple full-screen "Access restricted" view and
+   remembers it in `localStorage`. On load it also asks `GET /api/chat` whether
+   the current IP is banned.
+
+Only the exact reply `Ban` (trimmed) counts — e.g. `"Ban please"` or
+`"Banned"` are treated as normal chat replies. Without the optional store the
+banned screen is browser-local only (clearing site data bypasses it).
+
 ## Environment variables
 
 | Name          | Required | Description                                              |
 | ------------- | -------- | -------------------------------------------------------- |
 | `WEBHOOK_URL` | yes      | n8n **production** webhook URL (workflow must be active) |
+| `UPSTASH_REDIS_REST_URL` / `UPSTASH_REDIS_REST_TOKEN` (or `KV_REST_API_URL` / `KV_REST_API_TOKEN`) | no | Upstash Redis / Vercel KV REST credentials — enables persistent IP bans |
 
 ## Deploy on Vercel
 

@@ -437,6 +437,44 @@
     transform:translateY(-1px);
   }
 
+  /* ---------- banned screen ---------- */
+  .banned{
+    position:fixed; inset:0; z-index:100;
+    display:grid; place-items:center;
+    padding:24px;
+    background:
+      radial-gradient(600px circle at 50% 15%, rgba(255,107,107,.12), transparent 60%),
+      var(--bg);
+  }
+  .banned[hidden]{ display:none; }
+  .banned-card{
+    width:min(420px, 100%);
+    text-align:center;
+    padding:44px 32px;
+    border-radius:26px;
+    border:1px solid rgba(255,107,107,.22);
+    background:var(--surface);
+    box-shadow:0 40px 120px -40px rgba(0,0,0,.9);
+  }
+  .banned-icon{
+    width:64px; height:64px;
+    margin:0 auto 22px;
+    display:grid; place-items:center;
+    border-radius:50%;
+    color:var(--red);
+    background:rgba(255,107,107,.1);
+    border:1px solid rgba(255,107,107,.25);
+  }
+  .banned-card h1{
+    margin:0 0 10px;
+    font-size:22px; font-weight:600; letter-spacing:-.02em;
+  }
+  .banned-card p{
+    margin:0;
+    color:var(--muted); font-size:14px;
+  }
+  .banned-card p + p{ margin-top:10px; font-size:12.5px; opacity:.8; }
+
   @media (max-width: 560px){
     .bubble-wrap{ max-width:86%; }
     .composer-foot .right{ display:none; }
@@ -528,6 +566,21 @@
   </main>
 </div>
 
+<!-- banned screen -->
+<div class="banned" id="banned" role="alertdialog" aria-modal="true" aria-labelledby="bannedTitle" aria-describedby="bannedDesc" hidden>
+  <div class="banned-card">
+    <div class="banned-icon" aria-hidden="true">
+      <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="12" cy="12" r="9"/>
+        <path d="M5.7 5.7l12.6 12.6"/>
+      </svg>
+    </div>
+    <h1 id="bannedTitle">Access restricted</h1>
+    <p id="bannedDesc">Your access to this chat has been revoked for violating the community rules.</p>
+    <p>If you believe this was a mistake, contact the site owner.</p>
+  </div>
+</div>
+
 <script>
   /* ============================================================
      Chat endpoint — proxied through the server so the n8n webhook
@@ -535,6 +588,25 @@
      Vercel → Settings → Environment Variables).
      ============================================================ */
   const CHAT_ENDPOINT = "/api/chat";
+
+  /* ---------------- banned state ----------------
+     The agent replies with the exact keyword "Ban" when the rules are
+     broken. The proxy intercepts it (403 { banned: true }), and the page
+     shows this screen. The flag survives reloads in this browser; the
+     server-side IP blocklist (if configured) covers everything else. */
+  const BAN_KEY = "chat_banned";
+  const BAN_REPLY = "Ban";
+  const bannedEl = document.getElementById("banned");
+
+  function isLocallyBanned() {
+    try { return localStorage.getItem(BAN_KEY) === "1"; } catch { return false; }
+  }
+
+  function showBanned() {
+    try { localStorage.setItem(BAN_KEY, "1"); } catch { /* private mode */ }
+    bannedEl.hidden = false;
+    document.title = "Access restricted";
+  }
 
   const messagesEl = document.getElementById("messages");
   const inputEl    = document.getElementById("input");
@@ -773,6 +845,10 @@
       removeTyping();
 
       if (!res.ok) {
+        if (res.status === 403 && data && (data.banned === true || data.error === "banned")) {
+          showBanned();
+          return;
+        }
         addMessage({
           text: res.status === 404
             ? "I couldn't reach the assistant — the workflow isn't listening right now."
@@ -784,6 +860,10 @@
       }
 
       const reply = extractText(data);
+      if (reply.trim() === BAN_REPLY) {
+        showBanned();
+        return;
+      }
       addMessage({
         text: reply,
         direction: "in",
@@ -844,6 +924,15 @@
   });
 
   /* ---------------- init ---------------- */
+  if (isLocallyBanned()) {
+    showBanned();
+  } else {
+    // Ask the server too, in case this IP was banned from another browser.
+    fetch(CHAT_ENDPOINT, { headers: { "Accept": "application/json" } })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((info) => { if (info && info.banned === true) showBanned(); })
+      .catch(() => {});
+  }
   renderSession();
   autosize();
   updateCount();

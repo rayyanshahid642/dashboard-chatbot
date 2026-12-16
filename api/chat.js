@@ -6,9 +6,36 @@
 //
 // Upstream responses (status + body) are relayed back so the frontend's
 // existing error handling (404, non-OK, plain-text, JSON) keeps working.
+//
+// Ban handling
+// ------------
+// When the agent replies with the exact keyword "Ban" (moderation decision),
+// the proxy does NOT relay that text. It records the caller's IP in an
+// optional Redis store (Upstash REST / Vercel KV) and answers 403
+// { banned: true }. Every request checks the store first, so a banned IP never
+// reaches the n8n workflow again.
+//
+//   UPSTASH_REDIS_REST_URL / UPSTASH_REDIS_REST_TOKEN  (or KV_REST_API_URL / KV_REST_API_TOKEN)
+//
+// Without those env vars the IP isn't remembered server-side, but the browser
+// still shows the banned screen (and the "Ban" reply is still never relayed).
 
 const UPSTREAM_TIMEOUT_MS = 60_000;
+const STORE_TIMEOUT_MS = 3_000;
 const MAX_MESSAGE_LENGTH = 2000; // matches the textarea maxlength in index.html
+const BAN_TEXT = "Ban";
+const BAN_KEY_PREFIX = "ban:";
+
+/* ---------------- client IP ---------------- */
+
+function getClientIp(req) {
+  const xff = req.headers["x-forwarded-for"];
+  const forwarded = Array.isArray(xff) ? xff[0] : xff;
+  const raw = forwarded || req.headers["x-real-ip"] || req.socket?.remoteAddress || "";
+  return String(raw).split(",")[0].trim().replace(/^::ffff:/, "");
+}
+
+/* ---------------- request body ---------------- */
 
 async function readJsonBody(req) {
   if (req.body !== undefined && req.body !== null) {
@@ -31,12 +58,112 @@ async function readJsonBody(req) {
   try { return JSON.parse(raw); } catch { return null; }
 }
 
+/* ---------------- ban detection ---------------- */
+
+// Pull the reply text out of whatever the workflow returns — same key order
+// the frontend uses, so "plain text Ban", { reply: "Ban" }, [{ output: "Ban" }]
+// and nested shapes all match.
+function extractReply(data) {
+  if (data == null) return null;
+
+  if (typeof data === "string") return data;
+
+  if (Array.isArray(data)) {
+    for (const item of data) {
+      const reply = extractReply(item);
+      if (reply != null) return reply;
+    }
+    return null;
+  }
+
+  if (typeof data === "object") {
+    const keys = ["reply", "message", "text", "output", "response", "answer", "content", "result"];
+    for (const k of keys) {
+      const v = data[k];
+      if (typeof v === "string" && v.trim()) return v;
+      if (v && typeof v === "object") {
+        const reply = extractReply(v);
+        if (reply != null) return reply;
+      }
+    }
+  }
+
+  return null;
+}
+
+function isBanReply(data) {
+  const reply = extractReply(data);
+  return typeof reply === "string" && reply.trim() === BAN_TEXT;
+}
+
+/* ---------------- optional persistent IP blocklist ---------------- */
+
+function banStoreConfig() {
+  const url = process.env.UPSTASH_REDIS_REST_URL || process.env.KV_REST_API_URL;
+  const token = process.env.UPSTASH_REDIS_REST_TOKEN || process.env.KV_REST_API_TOKEN;
+  return url && token ? { url: url.replace(/\/+$/, ""), token } : null;
+}
+
+// Runs one Redis command through the Upstash REST API. Never throws: a broken
+// or unconfigured store must not take the chat down.
+async function banStoreCommand(command) {
+  const config = banStoreConfig();
+  if (!config) return { ok: false, configured: false };
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), STORE_TIMEOUT_MS);
+  try {
+    const res = await fetch(config.url, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${config.token}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify(command),
+      signal: controller.signal
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const json = await res.json();
+    if (json && json.error) throw new Error(json.error);
+    return { ok: true, configured: true, result: json?.result ?? null };
+  } catch (err) {
+    console.error("api/chat: ban store error:", err?.message || err);
+    return { ok: false, configured: true };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function isIpBanned(ip) {
+  if (!ip) return false;
+  const { ok, result } = await banStoreCommand(["GET", BAN_KEY_PREFIX + ip]);
+  return ok && result != null;
+}
+
+async function banIp(ip) {
+  if (!ip) return;
+  await banStoreCommand(["SET", BAN_KEY_PREFIX + ip, "1"]);
+}
+
+/* ---------------- handler ---------------- */
+
 module.exports = async function handler(req, res) {
   res.setHeader("Cache-Control", "no-store");
 
+  const clientIp = getClientIp(req);
+
+  // Lightweight status check: lets the page show the banned screen on load.
+  if (req.method === "GET") {
+    return res.status(200).json({ banned: await isIpBanned(clientIp) });
+  }
+
   if (req.method !== "POST") {
-    res.setHeader("Allow", "POST");
+    res.setHeader("Allow", "GET, POST");
     return res.status(405).json({ error: "Method not allowed" });
+  }
+
+  if (await isIpBanned(clientIp)) {
+    return res.status(403).json({ error: "banned", banned: true });
   }
 
   const webhookUrl = process.env.WEBHOOK_URL;
@@ -84,6 +211,12 @@ module.exports = async function handler(req, res) {
 
     let data = raw;
     try { if (raw) data = JSON.parse(raw); } catch { /* plain-text upstream reply */ }
+
+    // The agent's moderation verdict — never shown as a chat bubble.
+    if (upstream.ok && isBanReply(data)) {
+      await banIp(clientIp);
+      return res.status(403).json({ error: "banned", banned: true });
+    }
 
     if (typeof data === "string") {
       const trimmed = data.trim();
