@@ -1,0 +1,9 @@
+{
+  "name": "dashboard-chatbot",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Chat UI backed by an n8n workflow via a Vercel serverless proxy",
+  "scripts": {
+    "dev": "node dev-server.cjs"
+  }
+}
