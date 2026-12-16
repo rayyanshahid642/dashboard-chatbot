@@ -5,5 +5,8 @@
   "description": "Chat UI backed by an n8n workflow via a Vercel serverless proxy",
   "scripts": {
     "dev": "node dev-server.cjs"
+  },
+  "dependencies": {
+    "ioredis": "^6.2.0"
   }
 }

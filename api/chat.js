@@ -15,7 +15,8 @@
 // { banned: true }. Every request checks the store first, so a banned IP never
 // reaches the n8n workflow again.
 //
-//   UPSTASH_REDIS_REST_URL / UPSTASH_REDIS_REST_TOKEN  (or KV_REST_API_URL / KV_REST_API_TOKEN)
+//   REDIS_URL                         (Redis Cloud / any standard Redis, redis:// or rediss://)
+//   UPSTASH_REDIS_REST_URL/TOKEN      (or KV_REST_API_URL/TOKEN for Upstash REST / Vercel KV)
 //
 // Without those env vars the IP isn't remembered server-side, but the browser
 // still shows the banned screen (and the "Ban" reply is still never relayed).
@@ -96,19 +97,84 @@ function isBanReply(data) {
   return typeof reply === "string" && reply.trim() === BAN_TEXT;
 }
 
-/* ---------------- optional persistent IP blocklist ---------------- */
+/* ---------------- optional persistent IP blocklist ----------------
+   Two backends are supported, picked automatically from env vars:
+
+   1. Standard Redis (Redis Cloud / any `redis://` or `rediss://` URL):
+        REDIS_URL            (falls back to KV_URL)
+   2. Upstash Redis REST / Vercel KV:
+        UPSTASH_REDIS_REST_URL + UPSTASH_REDIS_REST_TOKEN
+        (or KV_REST_API_URL + KV_REST_API_TOKEN)
+
+   REST wins if both are present. Without either, bans stay browser-only. */
 
 function banStoreConfig() {
-  const url = process.env.UPSTASH_REDIS_REST_URL || process.env.KV_REST_API_URL;
-  const token = process.env.UPSTASH_REDIS_REST_TOKEN || process.env.KV_REST_API_TOKEN;
-  return url && token ? { url: url.replace(/\/+$/, ""), token } : null;
+  const restUrl = process.env.UPSTASH_REDIS_REST_URL || process.env.KV_REST_API_URL;
+  const restToken = process.env.UPSTASH_REDIS_REST_TOKEN || process.env.KV_REST_API_TOKEN;
+  if (restUrl && restToken) {
+    return { type: "rest", url: restUrl.replace(/\/+$/, ""), token: restToken };
+  }
+
+  const redisUrl = process.env.REDIS_URL || process.env.KV_URL;
+  if (redisUrl) return { type: "tcp", url: redisUrl };
+
+  return null;
 }
 
-// Runs one Redis command through the Upstash REST API. Never throws: a broken
-// or unconfigured store must not take the chat down.
+// Reuse one connection across warm invocations.
+let tcpClient = null;
+let tcpClientUrl = null;
+
+function getTcpClient(url) {
+  const live = tcpClient && tcpClientUrl === url &&
+    ["wait", "connect", "connecting", "ready"].includes(tcpClient.status);
+  if (live) return tcpClient;
+
+  const Redis = require("ioredis");
+  const client = new Redis(url, {
+    lazyConnect: true,
+    enableReadyCheck: false,
+    enableOfflineQueue: false,
+    connectTimeout: STORE_TIMEOUT_MS,
+    commandTimeout: STORE_TIMEOUT_MS,
+    maxRetriesPerRequest: 1,
+    retryStrategy: () => null   // never reconnect in the background
+  });
+  client.on("error", (err) => console.error("api/chat: redis connection error:", err?.message || err));
+  tcpClient = client;
+  tcpClientUrl = url;
+  return client;
+}
+
+async function tcpStoreCommand(url, command) {
+  const [op, ...args] = command;
+  let client = null;
+  try {
+    client = getTcpClient(url);
+    if (client.status === "wait") await client.connect();
+
+    if (op === "GET") {
+      return { ok: true, configured: true, result: await client.get(args[0]) };
+    }
+    if (op === "SET") {
+      await client.set(args[0], args[1]);
+      return { ok: true, configured: true, result: "OK" };
+    }
+    return { ok: false, configured: true };
+  } catch (err) {
+    console.error("api/chat: ban store error:", err?.message || err);
+    try { if (client) client.disconnect(); } catch { /* ignore */ }
+    if (tcpClient === client) { tcpClient = null; tcpClientUrl = null; }
+    return { ok: false, configured: true };
+  }
+}
+
+// Runs one command against whichever store is configured. Never throws: a
+// broken or unconfigured store must not take the chat down.
 async function banStoreCommand(command) {
   const config = banStoreConfig();
   if (!config) return { ok: false, configured: false };
+  if (config.type === "tcp") return tcpStoreCommand(config.url, command);
 
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), STORE_TIMEOUT_MS);

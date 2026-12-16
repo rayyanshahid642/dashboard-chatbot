@@ -32,9 +32,10 @@ When the agent decides the rules were broken (rude, time wasting, …) it replie
 with the exact keyword `Ban`:
 
 1. `api/chat.js` recognises that reply and **never relays it** to the browser.
-2. If an IP blocklist store is configured (see below), the caller's IP is saved
-   (`ban:<ip>`) and every later request from that IP gets
-   `403 { "banned": true }` without calling n8n at all.
+2. If an IP blocklist store is configured (`REDIS_URL`, or Upstash REST env
+   vars — see below), the caller's IP is saved as the key `ban:<ip>` = `1`
+   and every later request from that IP gets `403 { "banned": true }` without
+   calling n8n at all.
 3. The frontend shows a simple full-screen "Access restricted" view and
    remembers it in `localStorage`. On load it also asks `GET /api/chat` whether
    the current IP is banned.
@@ -48,7 +49,11 @@ banned screen is browser-local only (clearing site data bypasses it).
 | Name          | Required | Description                                              |
 | ------------- | -------- | -------------------------------------------------------- |
 | `WEBHOOK_URL` | yes      | n8n **production** webhook URL (workflow must be active) |
-| `UPSTASH_REDIS_REST_URL` / `UPSTASH_REDIS_REST_TOKEN` (or `KV_REST_API_URL` / `KV_REST_API_TOKEN`) | no | Upstash Redis / Vercel KV REST credentials — enables persistent IP bans |
+| `REDIS_URL` (or `KV_URL`) | no | Standard Redis connection string (`redis://…` / `rediss://…`, e.g. the **Redis** Redis Cloud integration on Vercel Marketplace) — enables persistent IP bans |
+| `UPSTASH_REDIS_REST_URL` / `UPSTASH_REDIS_REST_TOKEN` (or `KV_REST_API_URL` / `KV_REST_API_TOKEN`) | no | Upstash Redis REST / Vercel KV credentials — alternative store for persistent IP bans |
+
+If both a REST store and `REDIS_URL` are present, the REST store is used. Only
+one is needed. Without any of them, the ban is browser-only.
 
 ## Deploy on Vercel
 
